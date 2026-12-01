@@ -42,10 +42,9 @@ pub fn get_definition_from(
 }
 
 /// Ruby 4.0's syntax, the newest Ruby's. Prism's own default is the syntax of
-/// Ruby 4.1, which isn't released until December 2026. `CRuby3_5` is 4.0, the
-/// name Ruby 4.0 had before its release.
+/// Ruby 4.1, which isn't released until December 2026.
 pub fn parse_options() -> ParseOptions {
-    Options::default().version(Version::CRuby3_5).build()
+    Options::default().version(Version::CRuby4_0).build()
 }
 
 /// The first error Prism reports, which is where it lost its way. Errors that
