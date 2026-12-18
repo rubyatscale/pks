@@ -26,6 +26,40 @@ more of the file.
 
 Building pks from source now needs a C compiler.
 
+#### pks finds the constants in inline RBS annotations
+
+pks now reads the constants in the annotations of [inline
+RBS](https://github.com/ruby/rbs/blob/master/docs/inline.md), which are in
+comments, as references, as it does the ones in code. In
+
+```ruby
+class Order
+  #: (Payments::Charge, ?Currency) -> Receipt
+  def settle(charge, currency = nil)
+  end
+
+  attr_reader :customer #: Customer?
+end
+```
+
+`Payments::Charge`, `Currency`, `Receipt` and `Customer` are references
+from `Order`'s pack. So pks may find new references and violations, with and
+without `--experimental-parser`, and `pks update` records them in
+`package_todo.yml`. Their locations are the ones of the constants in the
+comment.
+
+pks reads what RBS 4.3 does: `# @rbs ...`, `#: ...` before a method, a
+trailing `#: ...`, and a trailing `#[...]`. An annotation that RBS can't
+parse has no references, so a comment that only looks like one, as `#:nodoc:`,
+has none. Type variables, `self`, `void`, literals and the like aren't
+constants, and nor are the names of interfaces and aliases, as `_Each`, but
+their namespaces are: `Foo` in `Foo::_Each`. A reference in a comment is in
+the namespaces of the class or module that the comment is in.
+
+pks doesn't read the annotations in ERB and Builder templates, nor the forms
+that RBS 4.3 itself doesn't read, as `@rbs generic`, `@rbs inherits` and
+`@rbs!`.
+
 #### No Intel macOS binary
 
 Releases no longer include a binary for Intel Macs (`x86_64-apple-darwin`),

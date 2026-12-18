@@ -96,6 +96,7 @@ Directions:
 There are some known behavioral differences between `pks` and `packwerk`. Some are deliberate. If you find one that isn't listed, please file an issue!
 - `package_paths` must not end in a slash, e.g. `pks/*/` is not supported, but `pks/*` is.
 - A `**` in `package_paths` is supported, but is not a substitute for a single `*`, e.g. `pks/**` is supported and will match `pks/*/*/package.yml`, but will not match `pks/*/package.yml`. `pks/*` must be used to match that.
+- The constants in the annotations of inline RBS, which are in comments, are references in `pks`, and not in `packwerk`. See [Inline RBS](#inline-rbs-pks-specific-feature).
 - An association declared `polymorphic: true`, e.g. `belongs_to :event, polymorphic: true`, is not a reference to `Event`, since Rails reads the class from a type column (`event_type` by default) at runtime. packwerk reports it as one. pks still reports it in a class whose name ends in `Controller`, or outside any class or module, as in an ActiveAdmin `register` block, because the [inherited_resources](https://github.com/activeadmin/inherited_resources) gem's `belongs_to` loads the class there.
 
 ## Gitignore Support (pks-specific feature)
@@ -109,6 +110,28 @@ There are some known behavioral differences between `pks` and `packwerk`. Some a
 This feature is **enabled by default**. If you need behavior identical to `packwerk`, set `respect_gitignore: false`.
 
 For detailed configuration, precedence rules, and troubleshooting, see [ADVANCED_USAGE.md](ADVANCED_USAGE.md).
+
+## Inline RBS (pks-specific feature)
+`pks` reads the constants in the annotations of [inline RBS](https://github.com/ruby/rbs/blob/master/docs/inline.md) as references, so a type in a signature counts as a dependency, as a constant in code does:
+
+```ruby
+class Order
+  #: (Payments::Charge, ?Currency) -> Receipt
+  def settle(charge, currency = nil)
+  end
+
+  attr_reader :customer #: Customer?
+end
+```
+
+`Payments::Charge`, `Currency`, `Receipt` and `Customer` are references from the pack of `Order`.
+
+- It reads what RBS 4.3 does: `# @rbs ...`, `#: ...` before a method, a trailing `#: ...` (including `#: class-alias Foo`), and a trailing `#[...]`.
+- An annotation that RBS can't parse has no references. So a comment that only looks like one, as `#:nodoc:` or `#: see Foo for details`, has none.
+- Type variables (`[T] (T) -> T`), `self`, `void`, `bool`, literals and the like are not constants. The names of interfaces and aliases (`_Each`, `name`) are not either, but their namespaces are: `Foo` in `Foo::_Each`.
+- A reference in a comment is in the namespaces of the class or module the comment is in.
+- It works with and without `--experimental-parser`.
+- It doesn't read ERB and Builder templates, nor the forms that RBS 4.3 itself doesn't read, as `@rbs generic`, `@rbs inherits` and `@rbs!`.
 
 ## Default Namespaces
 `pks` supports Zeitwerk default namespaces. However, since it doesn't have access to the Rails runtime, you need to explicitly specify the namespaces in `packwerk.yml`.
