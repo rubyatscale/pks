@@ -425,4 +425,21 @@ mod tests {
             .unresolved_references
         );
     }
+
+    #[test]
+    fn inline_rbs_comments_are_not_read_in_erb() {
+        let contents: String =
+            String::from("<% x = Foo #: Bar %>\n<%# @rbs x: Baz %>\n");
+        let configuration = Configuration::default();
+        let names: Vec<String> = process_from_contents(
+            contents,
+            &PathBuf::from("path/to/file.html.erb"),
+            &configuration,
+        )
+        .unresolved_references
+        .into_iter()
+        .map(|reference| reference.name)
+        .collect();
+        assert_eq!(names, vec![String::from("Foo")]);
+    }
 }

@@ -2,6 +2,7 @@ use crate::packs::file_utils::file_read_contents;
 use crate::packs::{
     parsing::{
         ruby::{
+            inline_rbs::InlineRbsReferences,
             namespace_calculator::nest_constant_name,
             parse_utils::{
                 constant_name, fetch_const_name, fetch_const_path_name,
@@ -41,6 +42,9 @@ struct ReferenceCollector<'a> {
     pub object_in_a_namespace: bool,
     /// The namespaces' own `Object`s that the file opens
     pub namespace_objects: Vec<String>,
+    /// References in inline RBS annotations, which the visit can't reach: they are
+    /// in comments
+    pub inline_rbs: InlineRbsReferences,
 }
 
 impl ReferenceCollector<'_> {
@@ -163,18 +167,32 @@ impl ReferenceCollector<'_> {
             return;
         };
 
-        let namespace_path = self
-            .current_namespaces
-            .clone()
-            .into_iter()
-            .filter(|namespace| namespace != &name)
-            .collect::<Vec<String>>();
-
         self.references.push(UnresolvedReference {
+            namespace_path: self.reference_namespace_path(&name),
             name,
-            namespace_path,
             location: loc_to_range(location, &self.line_col_lookup),
         })
+    }
+
+    fn reference_namespace_path(&self, name: &str) -> Vec<String> {
+        self.current_namespaces
+            .clone()
+            .into_iter()
+            .filter(|namespace| namespace != name)
+            .collect::<Vec<String>>()
+    }
+
+    /// Adds the references in inline RBS annotations before `offset`, in the
+    /// namespaces the visit is in. It is called where they change: as a class or
+    /// module is opened, and as it is closed.
+    fn reference_inline_rbs_before(&mut self, offset: usize) {
+        for reference in self.inline_rbs.take_before(offset) {
+            self.references.push(UnresolvedReference {
+                namespace_path: self.reference_namespace_path(&reference.name),
+                name: reference.name,
+                location: reference.location,
+            });
+        }
     }
 
     /// `a.b ||= c` and the targets of `a.b, c.d = e` call `a.b=` too
@@ -185,12 +203,20 @@ impl ReferenceCollector<'_> {
     }
 }
 
+fn location_offsets(location: &Location) -> (usize, usize) {
+    (location.start() as usize, location.end() as usize)
+}
+
 impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
     fn visit_class_node(&mut self, node: &ClassNode<'pr>) {
+        let (start, end) = location_offsets(&node.location());
+        self.reference_inline_rbs_before(start);
+
         let namespace_result = fetch_const_name(&node.constant_path());
         // For now, we simply exit and stop traversing if we encounter an error when fetching the constant name of a class
         // We can iterate on this if this is different than the packwerk implementation
         if namespace_result.is_err() {
+            self.inline_rbs.skip_before(end);
             return;
         }
 
@@ -227,6 +253,7 @@ impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
         // to account for nested class/module definitions
         self.behavioral_change_in_namespace = previous_behavioral_change;
 
+        self.reference_inline_rbs_before(end);
         self.current_namespaces.pop();
         self.modules.pop();
     }
@@ -284,6 +311,9 @@ impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
     visit_constant_assignments!();
 
     fn visit_module_node(&mut self, node: &ModuleNode<'pr>) {
+        let (start, end) = location_offsets(&node.location());
+        self.reference_inline_rbs_before(start);
+
         let namespace = self.defined_name(
             fetch_const_name(&node.constant_path()).unwrap_or("".to_owned()),
         );
@@ -315,6 +345,7 @@ impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
         // to account for nested class/module definitions
         self.behavioral_change_in_namespace = previous_behavioral_change;
 
+        self.reference_inline_rbs_before(end);
         self.current_namespaces.pop();
         self.modules.pop();
     }
@@ -394,6 +425,13 @@ fn process(
     let syntax_error =
         first_syntax_error(parse_result.errors(), &lookup, template);
 
+    // Templates have no annotations
+    let inline_rbs = if template {
+        InlineRbsReferences::default()
+    } else {
+        InlineRbsReferences::new(&contents, &parse_result, &lookup)
+    };
+
     let mut collector = ReferenceCollector {
         references: vec![],
         definitions: vec![],
@@ -407,9 +445,12 @@ fn process(
         objects,
         object_in_a_namespace: false,
         namespace_objects: vec![],
+        inline_rbs,
     };
 
     collector.visit(&parse_result.node());
+    // Those after the last class or module
+    collector.reference_inline_rbs_before(usize::MAX);
 
     let unresolved_references = collector.references;
 

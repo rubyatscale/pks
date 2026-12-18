@@ -1,5 +1,6 @@
 pub(crate) mod experimental;
 mod inflector_shim;
+mod inline_rbs;
 mod namespace_calculator;
 pub(crate) mod packwerk;
 mod parse_utils;

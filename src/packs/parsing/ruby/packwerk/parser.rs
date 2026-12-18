@@ -2,6 +2,7 @@ use crate::packs::file_utils::file_read_contents;
 use crate::packs::{
     parsing::{
         ruby::{
+            inline_rbs::InlineRbsReferences,
             namespace_calculator::possible_fully_qualified_constants,
             parse_utils::{
                 constant_name, fetch_const_name, fetch_const_path_name,
@@ -44,6 +45,9 @@ struct ReferenceCollector<'a> {
     pub in_superclass: bool,
     pub superclasses: Vec<SuperclassReference>,
     pub custom_associations: Vec<String>,
+    /// References in inline RBS annotations, which the visit can't reach: they are
+    /// in comments
+    pub inline_rbs: InlineRbsReferences,
 }
 
 impl ReferenceCollector<'_> {
@@ -79,6 +83,15 @@ impl ReferenceCollector<'_> {
                 namespace_path: self.current_namespaces.to_owned(),
             })
         }
+
+        self.references.push(UnresolvedReference {
+            namespace_path: self.reference_namespace_path(&name),
+            name,
+            location: loc_to_range(location, &self.line_col_lookup),
+        })
+    }
+
+    fn reference_namespace_path(&self, name: &str) -> Vec<String> {
         // In packwerk, NodeHelpers.enclosing_namespace_path ignores
         // namespaces where a superclass OR namespace is the same as the current reference name
         let matching_superclass_option = self
@@ -86,28 +99,34 @@ impl ReferenceCollector<'_> {
             .iter()
             .find(|superclass| superclass.name == name);
 
-        let namespace_path =
-            if let Some(matching_superclass) = matching_superclass_option {
-                matching_superclass.namespace_path.to_owned()
-            } else {
-                self.current_namespaces
-                    .clone()
-                    .into_iter()
-                    .filter(|namespace| {
-                        namespace != &name
-                            || self
-                                .superclasses
-                                .iter()
-                                .any(|superclass| superclass.name == name)
-                    })
-                    .collect::<Vec<String>>()
-            };
+        if let Some(matching_superclass) = matching_superclass_option {
+            matching_superclass.namespace_path.to_owned()
+        } else {
+            self.current_namespaces
+                .clone()
+                .into_iter()
+                .filter(|namespace| {
+                    namespace != name
+                        || self
+                            .superclasses
+                            .iter()
+                            .any(|superclass| superclass.name == name)
+                })
+                .collect::<Vec<String>>()
+        }
+    }
 
-        self.references.push(UnresolvedReference {
-            name,
-            namespace_path,
-            location: loc_to_range(location, &self.line_col_lookup),
-        })
+    /// Adds the references in inline RBS annotations before `offset`, in the
+    /// namespaces the visit is in. It is called where they change: as a class or
+    /// module is opened, and as it is closed.
+    fn reference_inline_rbs_before(&mut self, offset: usize) {
+        for reference in self.inline_rbs.take_before(offset) {
+            self.references.push(UnresolvedReference {
+                namespace_path: self.reference_namespace_path(&reference.name),
+                name: reference.name,
+                location: reference.location,
+            });
+        }
     }
 
     /// The name of the class or module `name` defined here, as packwerk names
@@ -148,6 +167,10 @@ impl ReferenceCollector<'_> {
             collector.visit(value)
         });
     }
+}
+
+fn location_offsets(location: &Location) -> (usize, usize) {
+    (location.start() as usize, location.end() as usize)
 }
 
 /// A block that takes no parameters, or named ones. packwerk's parser makes
@@ -219,10 +242,14 @@ fn packwerk_const_path_name(
 
 impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
     fn visit_class_node(&mut self, node: &ClassNode<'pr>) {
+        let (start, end) = location_offsets(&node.location());
+        self.reference_inline_rbs_before(start);
+
         let namespace_result = fetch_const_name(&node.constant_path());
         // For now, we simply exit and stop traversing if we encounter an error when fetching the constant name of a class
         // We can iterate on this if this is different than the packwerk implementation
         if namespace_result.is_err() {
+            self.inline_rbs.skip_before(end);
             return;
         }
 
@@ -266,6 +293,7 @@ impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
             self.visit(&inner);
         }
 
+        self.reference_inline_rbs_before(end);
         self.current_namespaces.pop();
         self.definition_namespaces.pop();
         self.superclasses.pop();
@@ -340,9 +368,13 @@ impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
     }
 
     fn visit_module_node(&mut self, node: &ModuleNode<'pr>) {
+        let (start, end) = location_offsets(&node.location());
+        self.reference_inline_rbs_before(start);
+
         // A module whose name isn't a constant, as `module self::Foo`, or one
         // in a file that doesn't parse
         let Ok(namespace) = fetch_const_name(&node.constant_path()) else {
+            self.inline_rbs.skip_before(end);
             return;
         };
         let location = loc_to_range(
@@ -378,6 +410,7 @@ impl<'pr> Visit<'pr> for ReferenceCollector<'_> {
             self.visit(&inner);
         }
 
+        self.reference_inline_rbs_before(end);
         self.current_namespaces.pop();
         self.definition_namespaces.pop();
     }
@@ -439,6 +472,13 @@ fn process(
     let syntax_error =
         first_syntax_error(parse_result.errors(), &lookup, template);
 
+    // Templates have no annotations
+    let inline_rbs = if template {
+        InlineRbsReferences::default()
+    } else {
+        InlineRbsReferences::new(&contents, &parse_result, &lookup)
+    };
+
     let mut collector = ReferenceCollector {
         references: vec![],
         current_namespaces: vec![],
@@ -448,9 +488,12 @@ fn process(
         in_superclass: false,
         superclasses: vec![],
         custom_associations: configuration.custom_associations.clone(),
+        inline_rbs,
     };
 
     collector.visit(&parse_result.node());
+    // Those after the last class or module
+    collector.reference_inline_rbs_before(usize::MAX);
 
     let mut definition_to_location_map: HashMap<String, Range> = HashMap::new();
 
