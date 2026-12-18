@@ -1730,4 +1730,200 @@ end
             *reference,
         );
     }
+
+    fn names_and_namespaces(
+        contents: &str,
+        path: &str,
+    ) -> Vec<(String, Vec<String>)> {
+        process_from_contents(
+            contents.to_owned(),
+            &PathBuf::from(path),
+            &Configuration::default(),
+        )
+        .unresolved_references
+        .into_iter()
+        .map(|reference| (reference.name, reference.namespace_path))
+        .collect()
+    }
+
+    fn reference_in(name: &str, namespaces: &[&str]) -> (String, Vec<String>) {
+        (
+            name.to_owned(),
+            namespaces
+                .iter()
+                .map(|namespace| namespace.to_string())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn constants_in_inline_rbs_annotations_are_references() {
+        let contents = "\
+# @rbs (Foo, Bar::Baz) -> ::Qux
+def m(foo, bar); end
+";
+        let references = process_from_contents(
+            contents.to_owned(),
+            &PathBuf::from("path/to/file.rb"),
+            &Configuration::default(),
+        )
+        .unresolved_references;
+        let place = |name: &str, start_col: usize, end_col: usize| {
+            UnresolvedReference {
+                name: name.to_owned(),
+                namespace_path: vec![],
+                location: Range {
+                    start_row: 1,
+                    start_col,
+                    end_row: 1,
+                    end_col,
+                },
+            }
+        };
+        assert_eq!(
+            references,
+            vec![
+                place("Foo", 8, 12),
+                place("Bar::Baz", 13, 22),
+                place("::Qux", 26, 32),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_have_the_namespaces_they_are_in() {
+        let contents = "\
+module Payments
+  class Order
+    # @rbs (Currency) -> Receipt
+    def settle(currency); end
+
+    attr_reader :customer #: Customer?
+  end
+end
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![
+                reference_in("::Payments", &[]),
+                reference_in("::Payments::Order", &["Payments"]),
+                reference_in("Currency", &["Payments", "Order"]),
+                reference_in("Receipt", &["Payments", "Order"]),
+                reference_in("Customer", &["Payments", "Order"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_around_a_class_are_in_the_namespaces_outside() {
+        let contents = "\
+# @rbs x: First
+module A
+  # @rbs x: Before
+  class B
+    # @rbs x: Inside
+    def m; end
+  end
+  # @rbs x: After
+end
+# @rbs x: Last
+";
+        let references = names_and_namespaces(contents, "path/to/file.rb");
+        let inline: Vec<_> = references
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("::"))
+            .collect();
+        assert_eq!(
+            inline,
+            vec![
+                reference_in("First", &[]),
+                reference_in("Before", &["A"]),
+                reference_in("Inside", &["A", "B"]),
+                reference_in("After", &["A"]),
+                reference_in("Last", &[]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trailing_annotation_in_the_line_of_a_class_is_in_the_class() {
+        let contents = "\
+class A < B #[T]
+end
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![
+                reference_in("B", &[]),
+                reference_in("::A", &[]),
+                reference_in("T", &["A"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_in_a_class_that_is_not_read_are_not_either() {
+        // As packwerk can't name `foo::Bar`, the references in it are lost
+        let contents = "\
+class foo::Bar
+  # @rbs x: Inside
+end
+module self::Baz
+  # @rbs x: AlsoInside
+end
+# @rbs x: Outside
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![reference_in("Outside", &[])]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_to_what_the_file_defines_are_not_references() {
+        // As the ones in code, which packwerk drops
+        let contents = "\
+class Foo
+  # @rbs (Foo, Bar) -> Foo
+  def m(foo, bar); end
+end
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![reference_in("::Foo", &[]), reference_in("Bar", &["Foo"]),]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_comments_in_a_template_are_not_read() {
+        let contents = "# @rbs x: Foo\nx = Bar #: Baz\n";
+        let mut references = names_and_namespaces(contents, "path/to/file.rb");
+        references.sort();
+        assert_eq!(
+            references,
+            vec![
+                reference_in("Bar", &[]),
+                reference_in("Baz", &[]),
+                reference_in("Foo", &[]),
+            ]
+        );
+        // Builder is one, as it is for Rails
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/view.builder"),
+            vec![reference_in("Bar", &[])]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_in_a_file_with_a_syntax_error() {
+        let contents = "\
+# @rbs (Foo) -> Bar
+def m(
+";
+        let references = names_and_namespaces(contents, "path/to/file.rb");
+        assert_eq!(
+            references,
+            vec![reference_in("Foo", &[]), reference_in("Bar", &[])]
+        );
+    }
 }

@@ -72,8 +72,17 @@ fn error_message(error: &Diagnostic) -> Option<String> {
 }
 
 pub fn loc_to_range(loc: &Location, lookup: &LineColLookup) -> Range {
-    let (start_row, start_col) = lookup.get(loc.start() as usize);
-    let (end_row, end_col) = lookup.get(loc.end() as usize);
+    offsets_to_range(loc.start() as usize, loc.end() as usize, lookup)
+}
+
+/// The range of the bytes from `start` to `end`, as packwerk counts it
+pub fn offsets_to_range(
+    start: usize,
+    end: usize,
+    lookup: &LineColLookup,
+) -> Range {
+    let (start_row, start_col) = lookup.get(start);
+    let (end_row, end_col) = lookup.get(end);
 
     Range {
         start_row,

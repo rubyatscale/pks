@@ -911,4 +911,145 @@ end
 
         assert_eq!(expected, actual);
     }
+
+    fn names_and_namespaces(
+        contents: &str,
+        path: &str,
+    ) -> Vec<(String, Vec<String>)> {
+        process_from_contents(
+            contents.to_owned(),
+            &PathBuf::from(path),
+            &Configuration::default(),
+        )
+        .unresolved_references
+        .into_iter()
+        .map(|reference| (reference.name, reference.namespace_path))
+        .collect()
+    }
+
+    fn reference_in(name: &str, namespaces: &[&str]) -> (String, Vec<String>) {
+        (
+            name.to_owned(),
+            namespaces
+                .iter()
+                .map(|namespace| namespace.to_string())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn constants_in_inline_rbs_annotations_are_references() {
+        let contents = "\
+# @rbs (Foo, Bar::Baz) -> ::Qux
+def m(foo, bar); end
+";
+        let references = process_from_contents(
+            contents.to_owned(),
+            &PathBuf::from("path/to/file.rb"),
+            &Configuration::default(),
+        )
+        .unresolved_references;
+        let place = |name: &str, start_col: usize, end_col: usize| {
+            UnresolvedReference {
+                name: name.to_owned(),
+                namespace_path: vec![],
+                location: Range {
+                    start_row: 1,
+                    start_col,
+                    end_row: 1,
+                    end_col,
+                },
+            }
+        };
+        assert_eq!(
+            references,
+            vec![
+                place("Foo", 8, 12),
+                place("Bar::Baz", 13, 22),
+                place("::Qux", 26, 32),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_have_the_namespaces_they_are_in() {
+        let contents = "\
+# @rbs x: First
+module Payments
+  # @rbs x: Before
+  class Order
+    # @rbs (Currency) -> Receipt
+    def settle(currency); end
+
+    attr_reader :customer #: Customer?
+  end
+  # @rbs x: After
+end
+# @rbs x: Last
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![
+                reference_in("First", &[]),
+                reference_in("Before", &["Payments"]),
+                reference_in("Currency", &["Payments", "Order"]),
+                reference_in("Receipt", &["Payments", "Order"]),
+                reference_in("Customer", &["Payments", "Order"]),
+                reference_in("After", &["Payments"]),
+                reference_in("Last", &[]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_to_what_the_file_defines_are_references() {
+        // The resolver of this parser is the one that knows what is defined
+        let contents = "\
+class Foo
+  # @rbs (Foo) -> Bar
+  def m(foo); end
+end
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![
+                // As a reference in code, which does not look in `Foo::Foo`
+                reference_in("Foo", &[]),
+                reference_in("Bar", &["Foo"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_references_in_a_class_that_is_not_read_are_not_either() {
+        let contents = "\
+class foo::Bar
+  # @rbs x: Inside
+end
+# @rbs x: Outside
+";
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/file.rb"),
+            vec![reference_in("Outside", &[])]
+        );
+    }
+
+    #[test]
+    fn inline_rbs_comments_in_a_template_are_not_read() {
+        let contents = "# @rbs x: Foo\nx = Bar #: Baz\n";
+        let mut references = names_and_namespaces(contents, "path/to/file.rb");
+        references.sort();
+        assert_eq!(
+            references,
+            vec![
+                reference_in("Bar", &[]),
+                reference_in("Baz", &[]),
+                reference_in("Foo", &[]),
+            ]
+        );
+        assert_eq!(
+            names_and_namespaces(contents, "path/to/view.builder"),
+            vec![reference_in("Bar", &[])]
+        );
+    }
 }

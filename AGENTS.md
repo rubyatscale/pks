@@ -47,6 +47,7 @@ Rustfmt is configured with `max_width=80` (`.rustfmt.toml`). CI runs clippy with
   - **Packwerk mode** (default): Zeitwerk-based constant resolution from file paths (`parsing/ruby/zeitwerk/`)
   - **Experimental mode** (`--experimental-parser`): resolution from the definitions parsed out of every file (`parsing/ruby/experimental/`)
   - Both Ruby (`.rb`, `.rake`, `Gemfile`, `.gemspec`) and ERB (`.erb`) are supported.
+  - Both modes also read the constants in the annotations of inline RBS, which are in comments (`parsing/ruby/inline_rbs/`). It is a port of the part of RBS's own parser that reads them, and `inline_rbs/cases.rs` has cases that RBS's parser agrees with.
 - `src/packs/pack.rs` / `pack_set.rs` — `Pack` struct (represents one `package.yml`) and `PackSet` (the collection).
 - `src/packs/package_todo.rs` — Read/write `package_todo.yml` files that record allowed violations.
 - `src/packs/caching/` — Per-file MD5-based cache for parsed results (`tmp/cache/packwerk/` by default). `--no-cache` disables it.
